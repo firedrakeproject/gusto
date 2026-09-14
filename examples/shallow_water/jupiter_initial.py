@@ -363,8 +363,8 @@ xi = 1e-1   # how far below saturation we start
 q0 = 1e-2  # scaling such that max(q0*H/D*exp(20*theta))=atmospheric specific humidity in kg/kg
 mu = 1   # scaling that goes into beta, beta=5750*Bu*mu
 beta1 = 5750*Bu*mu # calculated from formula
-# Lp = 18   # pseudo Latent heat as in Z&A
-# beta2 = g*Lp
+Lp = 1.2   # pseudo Latent heat as in Z&A
+beta2 = g*Lp
 
 ### radiative damping
 raddamp = True
