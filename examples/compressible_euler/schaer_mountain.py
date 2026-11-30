@@ -200,7 +200,7 @@ def schaer_mountain(
             exner_boundary=top_boundary
         )
 
-        max_bottom_value = max_kernel.apply(exner)
+        max_bottom_value = exner.dat.max
 
         # Adjust guesses based on new value
         if max_bottom_value < exner_surf:

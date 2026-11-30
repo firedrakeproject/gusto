@@ -9,7 +9,6 @@ from firedrake.matrix_free.operators import ImplicitMatrixContext
 from gusto.recovery.recovery_kernels import AverageKernel, AverageWeightings
 from gusto.core.logging import logger, DEBUG, logging_ksp_monitor_true_residual
 from functools import partial
-from petsc4py import PETSc
 
 
 __all__ = ["VerticalHybridizationPC", "AuxiliaryPC", "CompressibleHybridisedSCPC", "SlateSchurPC"]

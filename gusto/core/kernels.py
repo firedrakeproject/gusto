@@ -10,8 +10,7 @@ tested.
 """
 
 from firedrake import dx
-from firedrake.parloops import par_loop, READ, WRITE, RW, MIN, MAX
-import numpy as np
+from firedrake.parloops import par_loop, READ, WRITE, RW
 
 
 class LimitMidpoints():
