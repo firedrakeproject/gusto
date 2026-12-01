@@ -1035,3 +1035,10 @@ class QuasiNewtonLinearSolver(object):
         self.solver.solve()
 
         dy.assign(self.dy)
+
+        du = dy.subfunctions[0]
+        dt = self.equation.domain.dt
+        mass_rhs = self.xrhs.subfunctions[1]
+        mass_ref = self.equation.X_ref.subfunctions[1]
+        mass_inc = dy.subfunctions[1]
+        mass_inc.project(mass_rhs - dt * div(mass_ref * du))
