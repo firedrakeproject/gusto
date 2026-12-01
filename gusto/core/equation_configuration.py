@@ -155,6 +155,7 @@ class ShallowWaterParameters(EquationParameters):
     Qcl_factor = 0.5    # Factor to reduce Qcl by in precipitating regions
     qC = 0.018          # critical specific humidity for
                         # initiation of convection (kg kg^-1)
+    Nsq = None
     # =======================================================================
     # Optimisation switches
     adjust_qW = False
