@@ -144,7 +144,7 @@ def test_shallow_water(tmpdir, control, stepper_type):
     else:
         h = Function(D0.function_space()).interpolate(1.0*(Dexpr - (H - b))*cos(pi*z/R))
 
-    assert np.allclose(J, Jhat(m)) < 1e-10, "Functional re-evaluation does not match original evaluation."
+    assert abs(float(J) - float(Jhat(m))) < 1e-10, "Functional re-evaluation does not match original evaluation."
 
     # Check the TLM explicitly before checking the Hessian (which relies on the tlm)
     assert taylor_test(Jhat, m, h, dJdm=Jhat.tlm(h)) > 1.95, "TLM is not second order accurate."

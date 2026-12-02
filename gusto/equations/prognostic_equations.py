@@ -105,6 +105,7 @@ class PrognosticEquationSet(PrognosticEquation, metaclass=ABCMeta):
         # Build finite element spaces
         self.spaces = [domain.spaces(space_name) for space_name in
                        [self.space_names[field_name] for field_name in self.field_names]]
+
         # Add active tracers to the list of prognostics
         if active_tracers is None:
             active_tracers = []
