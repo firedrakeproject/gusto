@@ -28,7 +28,7 @@ jobs:
       # the terminal because pytest will capture it. Instead it is written to
       # the file specified by '--log-file'.
       GUSTO_PARALLEL_LOG: CONSOLE
-      PYOP2_CFLAGS: -O0
+      PYOP3_EXTRA_CFLAGS: -O0
       # Make sure that tests with >4 processes are not silently skipped
       PYTEST_MPI_MAX_NPROCS: 4
       EXTRA_PYTEST_ARGS: --durations=100 --timeout-method=thread --show-capture=no --verbose gusto-repo/unit-tests gusto-repo/integration-tests gusto-repo/examples

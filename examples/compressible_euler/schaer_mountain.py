@@ -218,7 +218,13 @@ def schaer_mountain(
 
     theta0.assign(theta_b)
     rho0.assign(rho_b)
-    u0.project(as_vector([initial_wind, 0.0]), bcs=model.equation.bcs["u"])
+    # BCs are declared for the plain velocity space and so are incompatible
+    # with the space of u0 which is a subspace of a mixed space. We therefore
+    # do the projection on the plain space and assign into the subspace.
+    u0_standalone = Function(u0.function_space().collapse()).project(
+        as_vector([initial_wind, 0.0]), bcs=model.equation.bcs["u"]
+    )
+    u0.assign(u0_standalone)
 
     stepper.set_reference_profiles([('rho', rho_b), ('theta', theta_b)])
 
