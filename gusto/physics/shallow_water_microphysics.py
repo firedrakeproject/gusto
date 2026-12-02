@@ -4,7 +4,7 @@ Defines microphysics routines to be used with the moist shallow water equations.
 
 from firedrake import (
     conditional, Function, dx, min_value, max_value, FunctionSpace,
-    assemble, split, inner, sqrt, dot, div, interpolate
+    assemble, split, inner, sqrt, dot, div, interpolate, Constant
 )
 from firedrake.fml import subject
 from gusto.core.logging import logger
