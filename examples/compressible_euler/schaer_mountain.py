@@ -19,8 +19,7 @@ from gusto import (
     CompressibleParameters, logger,
     OutputParameters, SIQNModel,
     compressible_hydrostatic_balance, SpongeLayerParameters, Exner, ZComponent,
-    Perturbation, MaxKernel, MinKernel,
-    CompressibleEulerEquations, SubcyclingOptions
+    Perturbation, CompressibleEulerEquations, SubcyclingOptions
 )
 
 schaer_mountain_defaults = {
@@ -157,10 +156,6 @@ def schaer_mountain(
     exner = Function(Vr)
     rho_b = Function(Vr)
 
-    # Set up kernels to evaluate global minima and maxima of fields
-    min_kernel = MinKernel()
-    max_kernel = MaxKernel()
-
     # First solve hydrostatic balance that gives Exner = 1 at bottom boundary
     # This gives us a guess for the top boundary condition
     bottom_boundary = Constant(exner_surf)
@@ -172,7 +167,7 @@ def schaer_mountain(
 
     # Solve hydrostatic balance again, but now use minimum value from first
     # solve as the *top* boundary condition for Exner
-    top_value = min_kernel.apply(exner)
+    top_value = exner.dat.min
     top_boundary = Constant(top_value)
     logger.info(f'Solving hydrostatic with top Exner of {top_value}')
     compressible_hydrostatic_balance(
@@ -180,7 +175,7 @@ def schaer_mountain(
         exner_boundary=top_boundary
     )
 
-    max_bottom_value = max_kernel.apply(exner)
+    max_bottom_value = exner.dat.max
 
     # Now we iterate, adjusting the top boundary condition, until this gives
     # a maximum value of 1.0 at the surface
@@ -205,7 +200,7 @@ def schaer_mountain(
             exner_boundary=top_boundary
         )
 
-        max_bottom_value = max_kernel.apply(exner)
+        max_bottom_value = exner.dat.max
 
         # Adjust guesses based on new value
         if max_bottom_value < exner_surf:
@@ -223,7 +218,13 @@ def schaer_mountain(
 
     theta0.assign(theta_b)
     rho0.assign(rho_b)
-    u0.project(as_vector([initial_wind, 0.0]), bcs=model.equation.bcs["u"])
+    # BCs are declared for the plain velocity space and so are incompatible
+    # with the space of u0 which is a subspace of a mixed space. We therefore
+    # do the projection on the plain space and assign into the subspace.
+    u0_standalone = Function(u0.function_space().collapse()).project(
+        as_vector([initial_wind, 0.0]), bcs=model.equation.bcs["u"]
+    )
+    u0.assign(u0_standalone)
 
     stepper.set_reference_profiles([('rho', rho_b), ('theta', theta_b)])
 
