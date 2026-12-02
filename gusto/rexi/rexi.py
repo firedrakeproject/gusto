@@ -1,5 +1,5 @@
 from gusto.rexi.rexi_coefficients import *
-from firedrake import Function, DirichletBC, \
+from firedrake import Function, \
     LinearVariationalProblem, LinearVariationalSolver
 from gusto.core.configuration import Configuration
 from gusto.core.labels import time_derivative, prognostic, linearisation
