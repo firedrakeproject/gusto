@@ -1,5 +1,5 @@
 from gusto.rexi.rexi_coefficients import *
-from firedrake import Function, DirichletBC, \
+from firedrake import Function, \
     LinearVariationalProblem, LinearVariationalSolver
 from gusto.core.configuration import Configuration
 from gusto.core.labels import time_derivative, prognostic, linearisation
@@ -172,8 +172,7 @@ class Rexi(object):
         # First we need to transfer the velocity boundary conditions to the
         # velocity component of the mixed space.
         uidx = equation.field_names.index('u')
-        ubcs = (DirichletBC(W_.sub(uidx), bc.function_arg, bc.sub_domain)
-                for bc in equation.bcs['u'])
+        ubcs = (bc.reconstruct(V=W_.sub(uidx)) for bc in equation.bcs['u'])
 
         # now we can transfer the velocity boundary conditions to the complex space
         bcs = tuple(cb for bc in ubcs for cb in cpx.DirichletBC(W, W_, bc))

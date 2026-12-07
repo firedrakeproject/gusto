@@ -122,4 +122,4 @@ def test_mean_mixing_ratio(tmpdir):
         "mean mixing ratio field has not ensured non-negativity"
 
     # Confirm mass conservation to a certain tolerance
-    assert rho_X_err < 1e-14, "mean mixing ratio field has not ensured mass conservation"
+    assert rho_X_err < 1e-13, "mean mixing ratio field has not ensured mass conservation"

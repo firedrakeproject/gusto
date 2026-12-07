@@ -10,6 +10,7 @@ def make_dirname(test_name):
         return f'pytest_{test_name}'
 
 
+@pytest.mark.parallel([1, 2])
 def test_dcmip_3_1_gravity_wave():
     from dcmip_3_1_gravity_wave import dcmip_3_1_gravity_wave
     test_name = 'dcmip_3_1_gravity_wave'
@@ -23,11 +24,7 @@ def test_dcmip_3_1_gravity_wave():
     )
 
 
-@pytest.mark.parallel(nprocs=2)
-def test_dcmip_3_1_gravity_wave_parallel():
-    test_dcmip_3_1_gravity_wave()
-
-
+@pytest.mark.parallel([1, 4])
 def test_dry_bryan_fritsch():
     from dry_bryan_fritsch import dry_bryan_fritsch
     test_name = 'dry_bryan_fritsch'
@@ -41,11 +38,7 @@ def test_dry_bryan_fritsch():
     )
 
 
-@pytest.mark.parallel(nprocs=4)
-def test_dry_bryan_fritsch_parallel():
-    test_dry_bryan_fritsch()
-
-
+@pytest.mark.parallel([1, 3])
 def test_schaer_mountain():
     from schaer_mountain import schaer_mountain
     test_name = 'schaer_mountain'
@@ -59,11 +52,7 @@ def test_schaer_mountain():
     )
 
 
-@pytest.mark.parallel(nprocs=3)
-def test_schaer_mountain_parallel():
-    test_schaer_mountain()
-
-
+@pytest.mark.parallel([1, 2])
 def test_skamarock_klemp_nonhydrostatic():
     from skamarock_klemp_nonhydrostatic import skamarock_klemp_nonhydrostatic
     test_name = 'skamarock_klemp_nonhydrostatic'
@@ -78,11 +67,7 @@ def test_skamarock_klemp_nonhydrostatic():
     )
 
 
-@pytest.mark.parallel(nprocs=2)
-def test_skamarock_klemp_nonhydrostatic_parallel():
-    test_skamarock_klemp_nonhydrostatic()
-
-
+@pytest.mark.parallel([1, 2])
 def test_skamarock_klemp_nonhydrostatic_TR_BDF2():
     from skamarock_klemp_nonhydrostatic import skamarock_klemp_nonhydrostatic
     test_name = 'skamarock_klemp_nonhydrostatic'
@@ -98,13 +83,9 @@ def test_skamarock_klemp_nonhydrostatic_TR_BDF2():
     )
 
 
-@pytest.mark.parallel(nprocs=2)
-def test_skamarock_klemp_nonhydrostatic_TR_BDF2_parallel():
-    test_skamarock_klemp_nonhydrostatic_TR_BDF2()
-
-
 # Hydrostatic equations not currently working
 @pytest.mark.xfail
+@pytest.mark.parallel([1, 2])
 def test_hyd_switch_skamarock_klemp_nonhydrostatic():
     from skamarock_klemp_nonhydrostatic import skamarock_klemp_nonhydrostatic
     test_name = 'hyd_switch_skamarock_klemp_nonhydrostatic'
@@ -119,13 +100,7 @@ def test_hyd_switch_skamarock_klemp_nonhydrostatic():
     )
 
 
-# Hydrostatic equations not currently working
-@pytest.mark.xfail
-@pytest.mark.parallel(nprocs=2)
-def test_hyd_switch_skamarock_klemp_nonhydrostatic_parallel():
-    test_hyd_switch_skamarock_klemp_nonhydrostatic()
-
-
+@pytest.mark.parallel([1, 3])
 def test_straka_bubble():
     from straka_bubble import straka_bubble
     test_name = 'straka_bubble'
@@ -138,11 +113,7 @@ def test_straka_bubble():
     )
 
 
-@pytest.mark.parallel(nprocs=3)
-def test_straka_bubble_parallel():
-    test_straka_bubble()
-
-
+@pytest.mark.parallel([1, 2])
 def test_unsaturated_bubble():
     from unsaturated_bubble import unsaturated_bubble
     test_name = 'unsaturated_bubble'
@@ -154,8 +125,3 @@ def test_unsaturated_bubble():
         dumpfreq=10,
         dirname=make_dirname(test_name)
     )
-
-
-@pytest.mark.parallel(nprocs=2)
-def test_unsaturated_bubble_parallel():
-    test_unsaturated_bubble()
