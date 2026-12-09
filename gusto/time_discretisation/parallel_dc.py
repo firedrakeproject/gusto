@@ -31,8 +31,6 @@ import resource
 from mpi4py import MPI
 import numpy as np
 
-_node_comm = None
-
 
 def _owned(f, mode="ro"):
     """Tuple of owned-dof arrays of a Function/Cofunction (one per mixed component)."""
@@ -51,62 +49,6 @@ def _write_flat(f, flat):
     for a in _owned(f, "wo"):
         a[...] = flat[off:off + a.size].reshape(a.shape)
         off += a.size
-
-
-
-
-def _rss_now_gb():
-    """Current resident set size of this process in GB."""
-    with open("/proc/self/status") as f:
-        for line in f:
-            if line.startswith("VmRSS:"):
-                return int(line.split()[1]) / 1024**2  # kB -> GB
-    return float("nan")
-
-def _mem(tag):
-    """Collective over COMM_WORLD. Logs per-rank peak RSS (max and mean over
-    ranks), the largest per-group totals, and the per-group breakdown.
-    Groups are nodes by default, or contiguous blocks of MEM_GROUP_SIZE ranks
-    if that environment variable is set (= spatial ranks per ensemble member)."""
-    import os
-    global _node_comm
-    comm = MPI.COMM_WORLD
-    if _node_comm is None:
-        group_size = int(os.environ.get("MEM_GROUP_SIZE", "0"))
-        if group_size > 0:
-            _node_comm = comm.Split(color=comm.rank // group_size, key=comm.rank)
-        else:
-            _node_comm = comm.Split_type(MPI.COMM_TYPE_SHARED)
-
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2  # Linux: kB -> GB
-    now = _rss_now_gb()
-
-    peak_max = comm.allreduce(peak, op=MPI.MAX)
-    peak_mean = comm.allreduce(peak, op=MPI.SUM) / comm.size
-    node_now = _node_comm.allreduce(now, op=MPI.SUM)
-    node_peak_sum = _node_comm.allreduce(peak, op=MPI.SUM)
-    node_peak_rank_max = _node_comm.allreduce(peak, op=MPI.MAX)
-    node_first_rank = _node_comm.allreduce(comm.rank, op=MPI.MIN)
-    node_now_max = comm.allreduce(node_now, op=MPI.MAX)
-    node_peak_max = comm.allreduce(node_peak_sum, op=MPI.MAX)
-
-    # One entry per group, from each group's leader
-    entry = None
-    if _node_comm.rank == 0:
-        entry = (node_first_rank, MPI.Get_processor_name(), node_now,
-                 node_peak_sum, node_peak_rank_max)
-    entries = comm.gather(entry, root=0)
-
-    if comm.rank == 0:
-        print(f"[mem] {tag:<48s} rank peak max {peak_max:6.3f} GB | "
-              f"rank peak mean {peak_mean:6.3f} GB | "
-              f"group now {node_now_max:7.1f} GB | "
-              f"group sum-of-peaks {node_peak_max:7.1f} GB",
-              flush=True)
-        for first, host, n_now, n_peak, n_rmax in sorted(e for e in entries if e is not None):
-            print(f"[mem]     ranks {first:>4d}+ on {host}: now {n_now:7.1f} GB | "
-                  f"sum-of-peaks {n_peak:7.1f} GB | worst rank {n_rmax:6.3f} GB",
-                  flush=True)
 
 class Parallel_RIDC(RIDC):
     """Class for Parallel Revisionist Integral Deferred Correction schemes."""
@@ -135,6 +77,9 @@ class Parallel_RIDC(RIDC):
             limiter (:class:`Limiter` object, optional): a limiter to apply to
                 the evolving field to enforce monotonicity. Defaults to None.
             communicator (MPI communicator, optional): communicator for parallel execution. Defaults to None.
+            imex (bool, optional): Whether to use an IMEX scheme. Defaults to True.
+            snes_rtol (float, optional): Relative tolerance for the SNES solver. Defaults to 1e-5.
+            snes_atol (float, optional): Absolute tolerance for the SNES solver. Defaults to 1e-4.
         """
 
         super(Parallel_RIDC, self).__init__(base_scheme, domain, M, K, field_name,
@@ -313,11 +258,7 @@ class Parallel_RIDC(RIDC):
                 if self.kval < self.K:
                     self.U_send[m+1].assign(self.Unodes1[m+1])
                     self.comm.isend(self.U_send[m+1], dest=self.kval+1, tag=self.TAG_EXCHANGE_FIELD + self.step + (m+1)*100)
-                    #self.comm.isend(self.source_Ukp1[m+1], dest=self.kval+1, tag=self.TAG_EXCHANGE_SOURCE + self.step)
-
-            # for m in range(self.M+1):
-            #     self.Unodes[m].assign(self.Unodes1[m])
-            #     self.source_Uk[m].assign(self.source_Ukp1[m])
+                    self.comm.isend(self.source_Ukp1[m+1], dest=self.kval+1, tag=self.TAG_EXCHANGE_SOURCE + self.step)
 
         if (self.flush_freq > 0 and self.step % self.flush_freq == 0) or self.step == self.J:
             # Flush the pipe to ensure all ranks have the same data
@@ -345,8 +286,7 @@ class Parallel_SDC(SDC):
                  field_name=None,
                  linear_solver_parameters=None, nonlinear_solver_parameters=None, final_update=True,
                  limiter=None, options=None, initial_guess="base", communicator=None,
-                 use_anderson=False, m_aa=2, beta_aa=1.0, aa_start=1, aa_skip_last=False,
-                 aa_reg=0.0, aa_kappa=None, aa_fast=True, aa_diag_file=None,
+                 use_anderson=False, m_aa=2,
                  imex=True, sweep_tols=None, nonlinear=True):
 
         """
@@ -387,20 +327,9 @@ class Parallel_SDC(SDC):
                 and the iteration converges to the fully-converged collocation solution,
                 independent of qdelta_imp/qdelta_exp. Only used if `use_anderson` is True.
                 Defaults to 2.
-            beta_aa (float, optional): Anderson mixing damping/relaxation factor in (0, 1].
-                A value of 1.0 gives the full (undamped) Anderson step; smaller
-                values blend the mixed update back towards the plain sweep output, which
-                can improve robustness at the cost of some acceleration. Only used if
-                `use_anderson` is True. Defaults to 1.0.
-            aa_start (int, optional): first sweep that enters the Anderson history.
-            aa_skip_last (bool, optional): return the plain sweep output on the last sweep.
-            aa_reg (float, optional): relative Tikhonov regularisation of the Gram matrix.
-            aa_kappa (float, optional): step-size safeguard (slow implementation only).
-            aa_fast (bool, optional): use the fast numpy implementation of the Anderson
-                step. Defaults to True.
-            aa_diag_file (str, optional): if given, write per-sweep residual and Anderson
-                diagnostics (one CSV row per time step and sweep) to this file from world
-                rank 0. Works for plain SDC and for the fast Anderson path. Defaults to None.
+            imex (bool, optional): Whether to use an IMEX scheme. Defaults to False.
+            sweep_tols (list of float, optional): Tolerances for each sweep. Defaults to None.
+            nonlinear (bool, optional): Whether the underlying problem is nonlinear. Defaults to True.
         """
         super().__init__(base_scheme, domain, M, maxk, quad_type, node_type, qdelta_imp, qdelta_exp,
                          formulation="Z2N", field_name=field_name,
@@ -418,27 +347,11 @@ class Parallel_SDC(SDC):
         # Anderson mixing options
         self.use_anderson = use_anderson
         self.m_aa = m_aa
-        self.beta_aa = beta_aa
-        self.aa_start = aa_start          # first sweep that enters the AA history
-        self.aa_skip_last = aa_skip_last  # return plain G(u) on the final sweep
-        self.aa_reg = aa_reg              # relative Tikhonov factor (try 1e-8)
-        self.aa_kappa = aa_kappa          # max ||correction|| / ||f_last|| (try 1.0)
-        self.aa_fast = aa_fast
         self._MR_hist = []
-        self.aa_time = 0.0
-
-        # Per-sweep diagnostics (residual history, Gram conditioning, ...)
-        self.aa_diag_file = aa_diag_file
-        self._diag = aa_diag_file is not None
-        if self._diag and use_anderson and not (aa_fast and aa_kappa is None):
-            raise ValueError("aa_diag_file needs aa_fast=True and aa_kappa=None "
-                             "when use_anderson is True.")
 
         if self.use_anderson:
             if self.m_aa < 1:
                 raise ValueError("m_aa (Anderson mixing window) must be at least 1.")
-            if not (0.0 < self.beta_aa <= 1.0):
-                raise ValueError("beta_aa (Anderson mixing damping factor) must be in (0, 1].")
             if self.m_aa >= self.maxk:
                 logger.warn("m_aa >= maxk: Anderson mixing history will never be evicted, so "
                             "the SDC iteration will converge towards the fully-converged "
@@ -457,19 +370,13 @@ class Parallel_SDC(SDC):
             *active_labels (:class:`Label`): labels indicating which terms of
                 the equation are active. Defaults to all terms.
         """
-        _mem("SDC setup: start")
         super(Parallel_SDC, self).setup(equation, apply_bcs, *active_labels)
-        _mem("SDC setup: after base setup + SDC fields")
         self._quad_buf = Function(self.W)
-        self._mem_step = 0
-        if (self.use_anderson and self.aa_fast) or self._diag:
+        if (self.use_anderson):
             self._aa_r = Function(self.W)
             self._aa_Mr = Cofunction(self.W.dual())
             self._aa_form = inner(self._aa_r, TestFunction(self.W))*dx
-        if self.use_anderson and self.aa_fast:
             self._aa_unew = Function(self.W)
-        if self._diag:
-            self._diag_setup()
 
     def compute_quad(self):
         """
@@ -490,156 +397,10 @@ class Parallel_SDC(SDC):
         x.assign(float(self.Qfin[rank])*self.fUnodes[rank])
         self.comm.allreduce(x, self.quad_final)
 
+
     def _anderson_mix(self, Gu, k):
         """
-        Anderson-accelerate the SDC sweep iteration (Type-II, Walker & Ni 2011).
-
-        Args:
-            Gu (:class:`Function`): raw sweep output G(u) for this rank's node
-                (limiter already applied).
-            k (int): current sweep number (1-based).
-
-        Returns:
-            :class:`Function`: iterate to use as the starting point for the next sweep.
-        """
-        rank = self.comm.ensemble_comm.rank
-
-        # Plain sweeps before AA starts, and (optionally) on the final sweep.
-        # These conditions depend only on k, so every rank takes the same branch.
-        if k < self.aa_start or (self.aa_skip_last and k == self.maxk):
-            return Gu
-
-        # Residual r = G(u) - u, using the pre-update value of Unodes
-        r = Function(self.W)
-        r.assign(Gu - self.Unodes[rank+1])
-
-        # Update history, capped at window size m_aa
-        self._G_hist.append(Gu.copy(deepcopy=True))
-        self._R_hist.append(r.copy(deepcopy=True))
-        if len(self._G_hist) > self.m_aa:
-            self._G_hist.pop(0)
-            self._R_hist.pop(0)
-
-        mm = len(self._R_hist)
-        if mm == 1:
-            return Gu
-
-        dF = [Function(self.W).assign(self._R_hist[i+1] - self._R_hist[i]) for i in range(mm-1)]
-        dG = [Function(self.W).assign(self._G_hist[i+1] - self._G_hist[i]) for i in range(mm-1)]
-        f_last = self._R_hist[-1]
-        g_last = self._G_hist[-1]
-
-        Gram_local = np.zeros((mm-1, mm-1))
-        rhs_local = np.zeros(mm-1)
-        for i in range(mm-1):
-            rhs_local[i] = assemble(inner(dF[i], f_last)*dx)
-            for j in range(mm-1):
-                Gram_local[i, j] = assemble(inner(dF[i], dF[j])*dx)
-
-        Gram = self.comm.allreduce(Gram_local)
-        rhs = self.comm.allreduce(rhs_local)
-
-        # Relative Tikhonov regularisation (scale-aware, unlike the cond check)
-        if self.aa_reg > 0.0:
-            Gram = Gram + self.aa_reg*np.trace(Gram)/(mm-1)*np.eye(mm-1)
-
-        try:
-            if np.linalg.cond(Gram) > 1e12:
-                raise np.linalg.LinAlgError("Anderson Gram matrix is ill-conditioned")
-            gamma = self.beta_aa*np.linalg.solve(Gram, rhs)
-        except np.linalg.LinAlgError:
-            logger.warn("Anderson mixing: Gram matrix singular or ill-conditioned, "
-                        "skipping mixing for this sweep.")
-            return Gu
-
-        # Extrapolation correction  corr = sum_i gamma_i * dG_i
-        corr = Function(self.W)
-        for i in range(mm-1):
-            corr.assign(corr + Constant(gamma[i])*dG[i])
-
-        # Step-size safeguard: reject if the extrapolation is large compared to
-        # the current residual (stacked over all nodes, so all ranks agree).
-        if self.aa_kappa is not None:
-            local = np.array([assemble(inner(corr, corr)*dx),
-                            assemble(inner(f_last, f_last)*dx)])
-            tot = self.comm.allreduce(local)
-            if tot[0] > self.aa_kappa**2 * tot[1]:
-                logger.warn("Anderson mixing: extrapolation step too large, "
-                            "skipping mixing for this sweep.")
-                return Gu
-
-        u_new = Function(self.W)
-        u_new.assign(g_last - corr)
-        return u_new
-
-    # ----------------------------------------------------------------------- #
-    # Per-sweep diagnostics
-    #
-    # One CSV row per time step and sweep k (world rank 0 only):
-    #   step,k,mm,status,res_total,res_<field>...,cond,gamma_max,pred_ratio
-    #
-    #   res_total   L2 norm of the stacked residual r = G(U) - U over all nodes and
-    #               fields: the residual of the state fed INTO sweep k (the residual
-    #               of the very last output is not evaluated)
-    #   res_<field> the same per prognostic field (mass matrices are block-diagonal
-    #               over the mixed-space components, so these are slices of r . M r)
-    #   mm          number of stored sweeps in the Anderson window
-    #   status      plain | first | skipped | ok | illcond
-    #   cond        condition number of the Gram matrix used in the solve
-    #               (trivially 1 for a 1x1 Gram, i.e. m_aa=2)
-    #   gamma_max   max |gamma| of the (undamped) least-squares solution
-    #   pred_ratio  sqrt(min ||r - dR gamma||^2 / ||r||^2): residual reduction the
-    #               Anderson fit predicts (approximate when aa_reg > 0)
-    # ----------------------------------------------------------------------- #
-    def _diag_setup(self):
-        """Slice offsets of the mixed-space components and their field names."""
-        sizes = [a.size for a in _owned(self._aa_r)]
-        self._diag_off = np.concatenate([[0], np.cumsum(sizes)]).astype(int)
-        names = list(getattr(self.equation, "field_names", []))
-        self._diag_names = (names if len(names) == len(sizes)
-                            else [f"c{i}" for i in range(len(sizes))])
-
-    def _diag_res2_local(self, r, Mr):
-        """Local squared L2 norm of r per mixed-space component."""
-        off = self._diag_off
-        return np.array([np.dot(r[off[c]:off[c+1]], Mr[off[c]:off[c+1]])
-                         for c in range(len(off) - 1)])
-
-    def _diag_reduce(self, r, Mr):
-        """Global (all nodes, all spatial ranks) squared residual norm per component."""
-        v = self._diag_res2_local(r, Mr)
-        self.comm.global_comm.Allreduce(MPI.IN_PLACE, v, op=MPI.SUM)
-        return v
-
-    def _diag_record(self, k, res2, mm, status, cond=np.nan, gamma_max=np.nan, pred=np.nan):
-        """Append one row to the diagnostics CSV (world rank 0 only)."""
-        if self.comm.global_comm.rank != 0:
-            return
-        new_file = (not os.path.exists(self.aa_diag_file)
-                    or os.path.getsize(self.aa_diag_file) == 0)
-        total = float(np.sum(res2))
-        with open(self.aa_diag_file, "a") as f:
-            if new_file:
-                f.write("step,k,mm,status,res_total,"
-                        + ",".join(f"res_{n}" for n in self._diag_names)
-                        + ",cond,gamma_max,pred_ratio\n")
-            f.write(f"{self._mem_step},{k},{mm},{status},{np.sqrt(total):.6e},"
-                    + ",".join(f"{np.sqrt(max(float(v), 0.0)):.6e}" for v in res2)
-                    + f",{cond:.6e},{gamma_max:.6e},{pred:.6e}\n")
-
-    def _diag_plain(self, k, Gu):
-        """Residual diagnostics for a plain (non-Anderson) sweep."""
-        rank = self.comm.ensemble_comm.rank
-        self._aa_r.assign(Gu - self.Unodes[rank+1])
-        assemble(self._aa_form, tensor=self._aa_Mr)
-        res2 = self._diag_reduce(_flat(self._aa_r), _flat(self._aa_Mr))
-        self._diag_record(k, res2, 0, "plain")
-
-    def _anderson_mix_fast(self, Gu, k):
-        """
-        Same algorithm as _anderson_mix (Type-II, L2 inner product, aa_start /
-        aa_skip_last / aa_reg / beta_aa supported) using numpy on owned dofs,
-        with optional per-sweep diagnostics (see above).
+        Anderson mixing algorithm using numpy on owned dofs
 
         Args:
             Gu (:class:`Function`): raw sweep output G(u) for this rank's node.
@@ -650,20 +411,11 @@ class Parallel_SDC(SDC):
         """
         rank = self.comm.ensemble_comm.rank
 
-        # Decided from k only, so every rank takes the same branch
-        skip = k < self.aa_start or (self.aa_skip_last and k == self.maxk)
-        if skip and not self._diag:
-            return Gu
-
         # r = G(u) - u and its mass-weighted counterpart M r (one assemble)
         self._aa_r.assign(Gu - self.Unodes[rank+1])
         assemble(self._aa_form, tensor=self._aa_Mr)
         r = _flat(self._aa_r)
         Mr = _flat(self._aa_Mr)
-
-        if skip:
-            self._diag_record(k, self._diag_reduce(r, Mr), 0, "skipped")
-            return Gu
 
         self._G_hist.append(_flat(Gu))
         self._R_hist.append(r)
@@ -674,10 +426,6 @@ class Parallel_SDC(SDC):
             self._MR_hist.pop(0)
 
         mm = len(self._R_hist)
-        if mm == 1:
-            if self._diag:
-                self._diag_record(k, self._diag_reduce(r, Mr), mm, "first")
-            return Gu
 
         G = np.asarray(self._G_hist)       # (mm, n)
         R = np.asarray(self._R_hist)
@@ -690,39 +438,23 @@ class Parallel_SDC(SDC):
         local = np.empty(nn + (mm-1) + nd)
         local[:nn] = (dF @ MdF.T).ravel()      # local part of dF^T M dF
         local[nn:nn+mm-1] = dF @ MR[-1]        # local part of dF^T M f_last
-        if self._diag:
-            local[nn+mm-1:] = self._diag_res2_local(r, Mr)
 
-        # One reduction: spatial ranks x ensemble members == all world ranks
         self.comm.global_comm.Allreduce(MPI.IN_PLACE, local, op=MPI.SUM)
         Gram = local[:nn].reshape(mm-1, mm-1)
         Gram = 0.5*(Gram + Gram.T)
         rhs = local[nn:nn+mm-1].copy()
         res2 = local[nn+mm-1:].copy() if self._diag else None
 
-        if self.aa_reg > 0.0:
-            Gram = Gram + self.aa_reg*np.trace(Gram)/(mm-1)*np.eye(mm-1)
-
         cond = np.linalg.cond(Gram)
         # Every rank holds identical Gram/rhs, so every rank branches identically
         try:
             if cond > 1e12:
                 raise np.linalg.LinAlgError("Anderson Gram matrix is ill-conditioned")
-            gamma0 = np.linalg.solve(Gram, rhs)
+            gamma = np.linalg.solve(Gram, rhs)
         except np.linalg.LinAlgError:
             logger.warn("Anderson mixing: Gram matrix singular or ill-conditioned, "
                         "skipping mixing for this sweep.")
-            if self._diag:
-                self._diag_record(k, res2, mm, "illcond", cond=cond)
             return Gu
-        gamma = self.beta_aa*gamma0
-
-        if self._diag:
-            total = float(res2.sum())
-            pred = (np.sqrt(max(total - float(rhs @ gamma0), 0.0)/total)
-                    if total > 0.0 else np.nan)
-            self._diag_record(k, res2, mm, "ok", cond=cond,
-                              gamma_max=float(np.max(np.abs(gamma0))), pred=pred)
 
         # u_new = G_last - sum_i gamma_i (G_{i+1} - G_i) = sum_k c_k G_k
         c = np.zeros(mm)
@@ -750,11 +482,6 @@ class Parallel_SDC(SDC):
                     quadType=self.quad_type
                 )
         alpha = QD_imp[m, m]
-        # Diagnostic: build the hybridised PC with another member's exact alpha
-        # (residual unchanged; exact value, so no new kernels are generated)
-        force_member = os.environ.get("SDC_FORCE_MEMBER")
-        if force_member is not None:
-            alpha = QD_imp[int(force_member), int(force_member)]
         if self.comm.comm.rank == 0:
             print(f"[alpha] ensemble member {m}: PC alpha = {alpha!r}", flush=True)
         if self.nonlinear_solver_parameters is None:
@@ -796,8 +523,6 @@ class Parallel_SDC(SDC):
 
     @wrapper_apply
     def apply(self, x_out, x_in):
-        self._mem_step = getattr(self, "_mem_step", 0) + 1
-        first = self._mem_step == 1
 
         self.Un.assign(x_in)
         self.U_start.assign(self.Un)
@@ -817,8 +542,6 @@ class Parallel_SDC(SDC):
         for m in range(self.M+1):
             for evaluate in self.evaluate_source:
                 evaluate(self.Unodes[m], self.base.dt, x_out=self.source_Uk[m])
-        if first:
-            _mem("step 1: after initial guess")
 
         # Reset Anderson mixing history for this time step
         if self.use_anderson:
@@ -852,12 +575,8 @@ class Parallel_SDC(SDC):
                 evaluate(self.Uin, self.base.dt, x_out=self.source_in)
             self.solver_rhs.solve()
             self.fUnodes[self.comm.ensemble_comm.rank].assign(self.Urhs)
-            if first and k == 1:
-                _mem("step 1 k=1: after first solver_rhs (mass aij+ILU)")
 
             self.compute_quad()
-            if first and k == 1:
-                _mem("step 1 k=1: after compute_quad")
 
             self.Unodes1[0].assign(self.Unodes[0])
             for evaluate in self.evaluate_source:
@@ -884,8 +603,6 @@ class Parallel_SDC(SDC):
             self.total_ksp_its += self.solver.snes.getLinearSolveIterations()
             self.solver_call_count += 1
             self.Unodes1[self.comm.ensemble_comm.rank+1].assign(self.U_DC)
-            if first and k <= 2:
-                _mem(f"step 1 k={k}: after hybridised solve")
 
             # Evaluate source terms
             for evaluate in self.evaluate_source:
@@ -897,11 +614,7 @@ class Parallel_SDC(SDC):
 
             if self.use_anderson:
                 t0 = time.perf_counter()
-                mixer = (self._anderson_mix_fast
-                            if (self.aa_fast and self.aa_kappa is None)
-                            else self._anderson_mix)
-                u_new = mixer(self.Unodes1[self.comm.ensemble_comm.rank+1], k)
-                self.aa_time += time.perf_counter() - t0
+                u_new = self._anderson_mix(self.Unodes1[self.comm.ensemble_comm.rank+1], k)
                 self.Unodes[self.comm.ensemble_comm.rank+1].assign(u_new)
                 if self.limiter is not None:
                     self.limiter.apply(self.Unodes[self.comm.ensemble_comm.rank+1])
@@ -909,8 +622,6 @@ class Parallel_SDC(SDC):
                     evaluate(self.Unodes[self.comm.ensemble_comm.rank+1], self.base.dt,
                              x_out=self.source_Uk[self.comm.ensemble_comm.rank+1])
             else:
-                if self._diag:
-                    self._diag_plain(k, self.Unodes1[self.comm.ensemble_comm.rank+1])
                 self.Unodes[self.comm.ensemble_comm.rank+1].assign(self.Unodes1[self.comm.ensemble_comm.rank+1])
                 self.source_Uk[self.comm.ensemble_comm.rank+1].assign(self.source_Ukp1[self.comm.ensemble_comm.rank+1])
 
@@ -926,8 +637,6 @@ class Parallel_SDC(SDC):
                     self.U_fin.assign(self.Unodes[-1])
                 self.comm.bcast(self.U_fin, self.M-1)
                 self.solver_fin.solve()
-                if first:
-                    _mem("step 1: after first solver_fin (mass aij+ILU)")
                 if self.limiter is not None:
                     self.limiter.apply(self.U_fin)
                 x_out.assign(self.U_fin)
@@ -939,6 +648,3 @@ class Parallel_SDC(SDC):
             if self.comm.ensemble_comm.rank == self.M-1:
                 x_out.assign(self.Unodes[-1])
             self.comm.bcast(x_out, self.M-1)
-
-        if self._mem_step <= 2 or self._mem_step % 12 == 0:
-            _mem(f"end of step {self._mem_step}")

@@ -601,9 +601,11 @@ class ExplicitTimeDiscretisation(TimeDiscretisation):
 
         self.x0.assign(x_in)
         for i in range(self.ncycles):
+            logger.info(f"Starting subcycle {i+1}/{self.ncycles}")
             self.subcycle_idx = i
             self.apply_cycle(self.x1, self.x0)
             self.x0.assign(self.x1)
+            logger.info(f"Finished subcycle {i+1}/{self.ncycles}")
         x_out.assign(self.x1)
 
 

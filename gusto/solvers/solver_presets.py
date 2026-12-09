@@ -155,7 +155,7 @@ def hybridised_solver_parameters(equation, solver_prognostics, alpha=0.5, tau_va
                 'pc_gamg_sym_graph': None,
                 'pc_gamg_verbose': 2,
                 'pc_gamg_threshold': 0.01,
-                'pc_gamg_agg_nsmooths': 1,
+                'pc_gamg_agg_nsmooths': 0,
                 'mg_levels': {
                     'ksp_type': 'gmres',
                     'ksp_max_it': 8,
