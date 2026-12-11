@@ -160,22 +160,22 @@ class Parallel_RIDC(RIDC):
             for m in range(self.M):
                 self.base.dt = float(self.dt)
                 self.base.apply(self.Unodes[m+1], self.Unodes[m])
-                # for evaluate in self.evaluate_source:
-                #     evaluate(self.Unodes[m+1], self.base.dt, x_out=self.source_Uk[m+1])
+                for evaluate in self.evaluate_source:
+                    evaluate(self.Unodes[m+1], self.base.dt, x_out=self.source_Uk[m+1])
 
                 # Send base guess to k+1 correction
                 self.U_send[m+1].assign(self.Unodes[m+1])
                 self.comm.isend(self.U_send[m+1], dest=self.kval+1, tag=self.TAG_EXCHANGE_FIELD + self.step + (m+1)*100)
-                # self.comm.send(self.source_Uk[m+1], dest=self.kval+1, tag=self.TAG_EXCHANGE_SOURCE + self.step)
+                self.comm.send(self.source_Uk[m+1], dest=self.kval+1, tag=self.TAG_EXCHANGE_SOURCE + self.step)
         else:
             for m in range(1, self.kval + 1):
                 # Receive and evaluate the stencil of guesses we need to correct
                 self.comm.recv(self.U_send[m], source=self.kval-1, tag=self.TAG_EXCHANGE_FIELD + self.step + (m)*100)
                 self.Unodes[m].assign(self.U_send[m])
-                # self.comm.recv(self.source_Uk[m], source=self.kval-1, tag=self.TAG_EXCHANGE_SOURCE + self.step)
+                self.comm.recv(self.source_Uk[m], source=self.kval-1, tag=self.TAG_EXCHANGE_SOURCE + self.step)
                 self.Uin.assign(self.Unodes[m])
-                # for evaluate in self.evaluate_source:
-                #     evaluate(self.Uin, self.base.dt, x_out=self.source_in)
+                for evaluate in self.evaluate_source:
+                    evaluate(self.Uin, self.base.dt, x_out=self.source_in)
                 self.solver_rhs.solve()
                 self.fUnodes[m].assign(self.Urhs)
             for m in range(0, self.kval):
@@ -212,13 +212,13 @@ class Parallel_RIDC(RIDC):
                 if self.kval < self.K:
                     self.U_send[m+1].assign(self.Unodes1[m+1])
                     self.comm.isend(self.U_send[m+1], dest=self.kval+1, tag=self.TAG_EXCHANGE_FIELD + self.step + (m+1)*100)
-                    #self.comm.isend(self.source_Ukp1[m+1], dest=self.kval+1, tag=self.TAG_EXCHANGE_SOURCE + self.step)
+                    self.comm.isend(self.source_Ukp1[m+1], dest=self.kval+1, tag=self.TAG_EXCHANGE_SOURCE + self.step)
 
             for m in range(self.kval, self.M):
                 # Receive the guess we need to correct and evaluate the rhs
                 self.comm.recv(self.U_send[m+1], source=self.kval-1, tag=self.TAG_EXCHANGE_FIELD + self.step + (m+1)*100)
                 self.Unodes[m+1].assign(self.U_send[m+1])
-                #self.comm.recv(self.source_Uk[m+1], source=self.kval-1, tag=self.TAG_EXCHANGE_SOURCE + self.step)
+                self.comm.recv(self.source_Uk[m+1], source=self.kval-1, tag=self.TAG_EXCHANGE_SOURCE + self.step)
                 self.Uin.assign(self.Unodes[m+1])
                 # for evaluate in self.evaluate_source:
                 #     evaluate(self.Uin, self.base.dt, x_out=self.source_in)
@@ -246,9 +246,9 @@ class Parallel_RIDC(RIDC):
                 self.solver_call_count += 1
                 self.Unodes1[m+1].assign(self.U_DC)
 
-                # # Evaluate source terms
-                # for evaluate in self.evaluate_source:
-                #     evaluate(self.Unodes1[m+1], self.base.dt, x_out=self.source_Ukp1[m+1])
+                # Evaluate source terms
+                for evaluate in self.evaluate_source:
+                    evaluate(self.Unodes1[m+1], self.base.dt, x_out=self.source_Ukp1[m+1])
 
                 # Apply limiter if required
                 if self.limiter is not None:
@@ -426,6 +426,8 @@ class Parallel_SDC(SDC):
             self._MR_hist.pop(0)
 
         mm = len(self._R_hist)
+        if mm < 2:
+            return Gu
 
         G = np.asarray(self._G_hist)       # (mm, n)
         R = np.asarray(self._R_hist)
@@ -434,8 +436,7 @@ class Parallel_SDC(SDC):
         MdF = MR[1:] - MR[:-1]
 
         nn = (mm-1)*(mm-1)
-        nd = (len(self._diag_off) - 1) if self._diag else 0
-        local = np.empty(nn + (mm-1) + nd)
+        local = np.empty(nn + (mm-1))
         local[:nn] = (dF @ MdF.T).ravel()      # local part of dF^T M dF
         local[nn:nn+mm-1] = dF @ MR[-1]        # local part of dF^T M f_last
 
@@ -443,7 +444,6 @@ class Parallel_SDC(SDC):
         Gram = local[:nn].reshape(mm-1, mm-1)
         Gram = 0.5*(Gram + Gram.T)
         rhs = local[nn:nn+mm-1].copy()
-        res2 = local[nn+mm-1:].copy() if self._diag else None
 
         cond = np.linalg.cond(Gram)
         # Every rank holds identical Gram/rhs, so every rank branches identically
