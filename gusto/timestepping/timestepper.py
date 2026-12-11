@@ -253,6 +253,10 @@ class BaseTimestepper(object, metaclass=ABCMeta):
             if self.step == 1:
                 self.first_step_time = MPI.Wtime()
 
+<<<<<<< HEAD
+=======
+
+>>>>>>> dc_new
             self.t.assign(float(self.t) + float(self.dt))
             self.step += 1
 

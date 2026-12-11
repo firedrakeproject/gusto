@@ -79,12 +79,14 @@ import numpy as np
 from firedrake import (
     Function, NonlinearVariationalProblem, NonlinearVariationalSolver, Constant
 )
+from gusto.core.logging import logger
 from firedrake.fml import (
     replace_subject, all_terms, drop
 )
 from gusto.time_discretisation.time_discretisation import wrapper_apply
 from gusto.core.labels import (time_derivative, implicit, explicit, source_label)
 from qmat import genQCoeffs, genQDeltaCoeffs
+from gusto.solvers.solver_presets import hybridised_solver_parameters
 
 __all__ = ["SDC", "RIDC"]
 
@@ -95,7 +97,7 @@ class SDC(object, metaclass=ABCMeta):
     def __init__(self, base_scheme, domain, M, maxk, quad_type, node_type, qdelta_imp, qdelta_exp,
                  formulation="N2N", field_name=None,
                  linear_solver_parameters=None, nonlinear_solver_parameters=None, final_update=True,
-                 limiter=None, initial_guess="base"):
+                 limiter=None, initial_guess="base", imex=True, sweep_tols=None, nonlinear=True):
         """
         Initialise SDC object
         Args:
@@ -144,6 +146,8 @@ class SDC(object, metaclass=ABCMeta):
         self.limiter = limiter
         self.augmentation = self.base.augmentation
         self.wrapper = self.base.wrapper
+        self.imex = imex
+        self.nonlinear = nonlinear
 
         # Get quadrature nodes and weights
         self.nodes, self.weights, self.Q = genQCoeffs("Collocation", nNodes=M,
@@ -170,6 +174,11 @@ class SDC(object, metaclass=ABCMeta):
         self.Qdelta_imp = float(self.dt_coarse)*self.Qdelta_imp
         self.Qdelta_exp = float(self.dt_coarse)*self.Qdelta_exp
 
+        # If the implicit correction matrix is diagonal, the final sweep can
+        # skip all but the last node when no final update is requested.
+        _lower_imp = np.tril(self.Qdelta_imp[:self.M, :self.M], k=-1)
+        self._final_sweep_shortcut = np.allclose(_lower_imp, 0)
+
         # Set default linear and nonlinear solver options if none passed in
         if linear_solver_parameters is None:
             self.linear_solver_parameters = {'snes_type': 'ksponly',
@@ -179,13 +188,7 @@ class SDC(object, metaclass=ABCMeta):
         else:
             self.linear_solver_parameters = linear_solver_parameters
 
-        if nonlinear_solver_parameters is None:
-            self.nonlinear_solver_parameters = {'snes_type': 'newtonls',
-                                                'ksp_type': 'gmres',
-                                                'pc_type': 'bjacobi',
-                                                'sub_pc_type': 'ilu'}
-        else:
-            self.nonlinear_solver_parameters = nonlinear_solver_parameters
+        self.nonlinear_solver_parameters = nonlinear_solver_parameters
 
         # Flag to check wheter initial guess is generated using base time discretisation
         # (i.e. Forward Euler)
@@ -193,6 +196,12 @@ class SDC(object, metaclass=ABCMeta):
             self.base_flag = True
         else:
             self.base_flag = False
+        
+        self.total_ksp_its = 0
+        self.total_snes_its = 0
+        self.sweep_tols = sweep_tols
+        self.solver_call_count = 0
+        self._step_count = 1
 
     def setup(self, equation, apply_bcs=True, *active_labels):
         """
@@ -315,9 +324,13 @@ class SDC(object, metaclass=ABCMeta):
                                        map_if_true=replace_subject(self.U_DC, old_idx=self.idx))
         residual -= mass_form.label_map(all_terms,
                                         map_if_true=replace_subject(self.U_start, old_idx=self.idx))
-        # Loop through nodes up to m-1 and calcualte
-        # sum(j=1,m-1) Qdelta_imp[m,j]*(F(y_(m)^(k+1)) - F(y_(m)^k))
+        # Loop through nodes up to m-1 and calculate
+        # sum(j=1,m-1) Qdelta_imp[m,j]*(F(y_(j)^(k+1)) - F(y_(j)^k))
+        # Zero-coefficient terms (all of them for diagonal Qdelta_imp) are
+        # skipped so they are not assembled on every residual evaluation.
         for i in range(m):
+            if self.Qdelta_imp[m, i] == 0.0:
+                continue
             r_imp_kp1 = self.residual.label_map(
                 lambda t: t.has_label(implicit),
                 map_if_true=replace_subject(self.Unodes1[i+1], old_idx=self.idx),
@@ -334,9 +347,12 @@ class SDC(object, metaclass=ABCMeta):
                 all_terms,
                 lambda t: Constant(self.Qdelta_imp[m, i])*t)
             residual -= r_imp_k
-        # Loop through nodes up to m-1 and calcualte
-        #  sum(j=1,M)  Q_delta_exp[m,j]*(S(y_(m-1)^(k+1)) - S(y_(m-1)^k))
+        # Loop through nodes and calculate
+        # sum(j=1,M) Q_delta_exp[m,j]*(S(y_(j)^(k+1)) - S(y_(j)^k))
+        # Zero-coefficient terms (all of them for PIC) are skipped.
         for i in range(self.M):
+            if self.Qdelta_exp[m, i] == 0.0:
+                continue
             r_exp_kp1 = self.residual.label_map(
                 lambda t: t.has_label(explicit),
                 map_if_true=replace_subject(self.Unodes1[i+1], old_idx=self.idx),
@@ -344,7 +360,6 @@ class SDC(object, metaclass=ABCMeta):
             r_exp_kp1 = r_exp_kp1.label_map(
                 all_terms,
                 lambda t: Constant(self.Qdelta_exp[m, i])*t)
-
             residual += r_exp_kp1
             r_exp_k = self.residual.label_map(
                 lambda t: t.has_label(explicit),
@@ -408,9 +423,21 @@ class SDC(object, metaclass=ABCMeta):
         solvers = []
         for m in range(self.M):
             # setup solver using residual defined in derived class
+            alpha = float(self.Qdelta_imp[m, m])/float(self.dt_coarse)
+            logger.info(f"SDC node {m}: Qdelta_imp[{m},{m}]={self.Qdelta_imp[m, m]}, alpha={alpha}")
+            if alpha <= 0.0:
+                raise ValueError(
+                    f"SDC node {m}: non-positive implicit diagonal "
+                    f"Qdelta_imp[{m},{m}]={self.Qdelta_imp[m, m]}; the hybridised "
+                    f"preconditioner needs beta = alpha*dt > 0")
+            self.nonlinear_solver_parameters, self.appctx = hybridised_solver_parameters(
+                self.equation, self.equation.field_names, alpha=alpha,
+                tau_values=None, nonlinear=self.nonlinear, imex=self.imex)
             problem = NonlinearVariationalProblem(self.res(m), self.U_DC, bcs=self.bcs)
             solver_name = self.field_name+self.__class__.__name__ + "%s" % (m)
-            solvers.append(NonlinearVariationalSolver(problem, solver_parameters=self.nonlinear_solver_parameters, options_prefix=solver_name))
+            solvers.append(NonlinearVariationalSolver(
+                problem, solver_parameters=self.nonlinear_solver_parameters,
+                appctx=self.appctx, options_prefix=solver_name))
         return solvers
 
     @cached_property
@@ -484,7 +511,10 @@ class SDC(object, metaclass=ABCMeta):
             self.Unodes1[0].assign(self.Unodes[0])
             for evaluate in self.evaluate_source:
                 evaluate(self.Unodes[0], self.base.dt, x_out=self.source_Uk[0])
-            for m in range(1, self.M+1):
+            node_range = (range(self.M, self.M+1)
+                          if (k == self.maxk and not self.final_update and self._final_sweep_shortcut)
+                          else range(1, self.M+1))
+            for m in node_range:
                 # Set Q or S matrix
                 self.Q_.assign(self.quad[m-1])
 
@@ -493,6 +523,19 @@ class SDC(object, metaclass=ABCMeta):
                     self.U_start.assign(self.Unodes1[m-1])
                 self.solver = solver_list[m-1]
                 self.U_DC.assign(self.Unodes[m])
+
+                if self.sweep_tols is not None:
+                    tol = self.sweep_tols[k-1]
+
+                    self.solver.snes.ksp.setTolerances(
+                        atol=tol["ksp_atol"],
+                        rtol=tol["ksp_rtol"]
+                    )
+
+                    self.solver.snes.setTolerances(
+                        atol=tol["snes_atol"],
+                        rtol=tol["snes_rtol"]
+                    )
 
                 # Compute
                 # for N2N:
@@ -504,6 +547,9 @@ class SDC(object, metaclass=ABCMeta):
                 #             + sum(j=1,M)  Q_delta_exp[m,j]*(S(y_(m-1)^(k+1)) - S(y_(m-1)^k))
                 self.solver.solve()
                 self.Unodes1[m].assign(self.U_DC)
+                self.total_ksp_its += self.solver.snes.getLinearSolveIterations()
+                self.total_snes_its += self.solver.snes.getIterationNumber()
+                self.solver_call_count += 1
 
                 # Evaluate source terms
                 for evaluate in self.evaluate_source:
@@ -545,7 +591,7 @@ class RIDC(object, metaclass=ABCMeta):
 
     def __init__(self, base_scheme, domain, M, K, field_name=None,
                  linear_solver_parameters=None, nonlinear_solver_parameters=None,
-                 limiter=None, reduced=True):
+                 limiter=None, reduced=True, imex=True, snes_rtol=1e-5, snes_atol=1e-4):
         """
         Initialise RIDC object
         Args:
@@ -575,7 +621,16 @@ class RIDC(object, metaclass=ABCMeta):
         self.K = K
         self.M = M
         self.reduced = reduced
+        self.imex = imex
+        self.snes_rtol = snes_rtol
+        self.snes_atol = snes_atol
         self.dt = Constant(float(self.dt_coarse)/(self.M))
+        self.base.dt = self.dt
+        self.imex=imex
+
+        self.total_snes_its = 0
+        self.total_ksp_its = 0
+        self.solver_call_count = 0
 
         if reduced:
             self.Q = []
@@ -609,13 +664,9 @@ class RIDC(object, metaclass=ABCMeta):
         else:
             self.linear_solver_parameters = linear_solver_parameters
 
-        if nonlinear_solver_parameters is None:
-            self.nonlinear_solver_parameters = {'snes_type': 'newtonls',
-                                                'ksp_type': 'gmres',
-                                                'pc_type': 'bjacobi',
-                                                'sub_pc_type': 'ilu'}
-        else:
-            self.nonlinear_solver_parameters = nonlinear_solver_parameters
+        self.nonlinear_solver_parameters = nonlinear_solver_parameters
+
+
 
     def setup(self, equation, apply_bcs=True, *active_labels):
         """
@@ -633,6 +684,13 @@ class RIDC(object, metaclass=ABCMeta):
         self.equation = self.base.equation
         self.residual = self.base.residual
         self.evaluate_source = self.base.evaluate_source
+        if self.nonlinear_solver_parameters is None:
+            # Corrector solves use the subinterval dt with unit implicit weight
+            self.nonlinear_solver_parameters, self.appctx = hybridised_solver_parameters(
+                self.equation, self.equation.field_names, alpha=1.0,
+                tau_values=None, nonlinear=True, imex=self.imex, dt=self.dt, snes_rtol=self.snes_rtol, snes_atol=self.snes_atol)
+        else:
+            self.appctx = None
 
         for t in self.residual:
             # Check all terms are labeled implicit or explicit
@@ -798,7 +856,7 @@ class RIDC(object, metaclass=ABCMeta):
         # setup solver using residual defined in derived class
         problem = NonlinearVariationalProblem(self.res, self.U_DC, bcs=self.bcs)
         solver_name = self.field_name+self.__class__.__name__
-        solver = NonlinearVariationalSolver(problem, solver_parameters=self.nonlinear_solver_parameters, options_prefix=solver_name)
+        solver = NonlinearVariationalSolver(problem, solver_parameters=self.nonlinear_solver_parameters, appctx=self.appctx, options_prefix=solver_name)
         return solver
 
     @cached_property
@@ -820,7 +878,7 @@ class RIDC(object, metaclass=ABCMeta):
         self.M1 = self.K
 
         for m in range(self.M):
-            self.base.dt = float(self.dt)
+            self.base.dt.assign(float(self.dt))
             self.base.apply(self.Unodes[m+1], self.Unodes[m])
 
         for m in range(self.M+1):
@@ -865,6 +923,9 @@ class RIDC(object, metaclass=ABCMeta):
                 #             + S(y_(m-1)^(k+1)) - S(y_(m-1)^k))
                 #             + sum(j=1,M) s_mj*(F+S)(y^k)
                 self.solver.solve()
+                self.solver_call_count += 1
+                self.total_ksp_its += self.solver.snes.getLinearSolveIterations()
+                self.total_snes_its += self.solver.snes.getIterationNumber()
                 self.Unodes1[m+1].assign(self.U_DC)
 
                 # Evaluate source terms
@@ -895,6 +956,9 @@ class RIDC(object, metaclass=ABCMeta):
                 #             + S(y_(m-1)^(k+1)) - S(y_(m-1)^k))
                 #             + sum(j=1,M) s_mj*(F+S)(y^k)
                 self.solver.solve()
+                self.solver_call_count += 1
+                self.total_ksp_its += self.solver.snes.getLinearSolveIterations()
+                self.total_snes_its += self.solver.snes.getIterationNumber()
                 self.Unodes1[m+1].assign(self.U_DC)
 
                 # Evaluate source terms

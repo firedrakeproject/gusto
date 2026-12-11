@@ -15,7 +15,7 @@ from firedrake import VectorSpaceBasis
 __all__ = ["hybridised_solver_parameters", "monolithic_solver_parameters"]
 
 
-def hybridised_solver_parameters(equation, solver_prognostics, alpha=0.5, tau_values=None):
+def hybridised_solver_parameters(equation, solver_prognostics, alpha=0.5, tau_values=None, nonlinear=False, imex=False, dt = None, snes_rtol = 1e-5, snes_atol = 1e-4):
     """
     Returns PETSc solver settings for hybridised solver for mixed finite
     element problems.
@@ -146,7 +146,34 @@ def hybridised_solver_parameters(equation, solver_prognostics, alpha=0.5, tau_va
             }
         }
 
+        scpc_solve_settings = {
+            'mat_type': 'matfree',
+            'ksp_type': 'preonly',
+            'pc_type': 'python',
+            'pc_python_type': 'firedrake.SCPC',
+            'pc_sc_eliminate_fields': '0,1',
+            # The reduced operator is not symmetric
+            'condensed_field': {
+                'ksp_type': 'fgmres',
+                'ksp_converged_reason': None,
+                'ksp_rtol': r_tol,
+                'ksp_max_it': 100,
+                'pc_type': 'gamg',
+                'pc_gamg_sym_graph': None,
+                'pc_gamg_verbose': 2,
+                'pc_gamg_threshold': 0.01,
+                'pc_gamg_agg_nsmooths': 0,
+                'mg_levels': {
+                    'ksp_type': 'gmres',
+                    'ksp_max_it': 8,
+                    'pc_type': 'bjacobi',
+                    'sub_pc_type': 'ilu',
+                }
+            }
+        }
+
         settings = {
+            'snes_type': 'ksponly',
             'ksp_monitor': None,
             'ksp_type': 'preonly',
             'mat_type': 'matfree',
@@ -156,7 +183,7 @@ def hybridised_solver_parameters(equation, solver_prognostics, alpha=0.5, tau_va
             'exnerbar_avg': exnerbar_avg_settings,
             'rhobar_avg': rhobar_avg_settings,
             'riesz_map': riesz_map_settings,
-            'compressible_hybrid_scpc': slate_schur_params
+            'compressible_hybrid_scpc': scpc_solve_settings
         }
 
         # We pass the implicit weighting parameter (alpha) and tau_values to the
@@ -165,10 +192,13 @@ def hybridised_solver_parameters(equation, solver_prognostics, alpha=0.5, tau_va
         appctx = {
             'equations': equation,
             'alpha': alpha,
-            'trace_nullspace': trace_nullsp
+            'trace_nullspace': trace_nullsp,
+            'imex': imex
         }
         if tau_values is not None:
             appctx['tau_values'] = tau_values
+        if dt is not None:
+            appctx['dt'] = dt
 
     # ======================================================================== #
     # Boussinesq
@@ -416,6 +446,7 @@ def hybridised_solver_parameters(equation, solver_prognostics, alpha=0.5, tau_va
         # No elimination via Schur complement, just hybridization of the
         # full system.
         settings = {
+            'snes_type': 'ksponly',
             'ksp_type': 'preonly',
             'mat_type': 'matfree',
             'pc_type': 'python',
@@ -434,9 +465,8 @@ def hybridised_solver_parameters(equation, solver_prognostics, alpha=0.5, tau_va
             }
         }
         # Provide callback for the nullspace of the trace system with trace_nullsp.
-        appctx = {
-            'trace_nullspace': trace_nullsp,
-        }
+        appctx = {}
+
 
     else:
         raise NotImplementedError(
@@ -455,7 +485,19 @@ def hybridised_solver_parameters(equation, solver_prognostics, alpha=0.5, tau_va
         for key in fieldsplit_keys:
             if key in settings:
                 settings[key]['ksp_monitor_true_residual'] = None
-
+    if nonlinear:
+        settings['snes_max_it'] = 50
+        settings['snes_lag_jacobian'] = 4
+        settings['snes_lag_preconditioner'] = 4
+        settings['snes_type'] = 'newtonls'
+        settings['snes_monitor'] = None
+        settings['snes_converged_reason'] = None
+        settings["ksp_monitor_true_residual"] = None
+        settings['ksp_converged_reason'] = None
+        settings['snes_atol'] = snes_atol
+        settings['snes_rtol'] = snes_rtol
+        settings['snes_stol'] = 0
+        settings['snes_max_it'] = 50
     return settings, appctx
 
 

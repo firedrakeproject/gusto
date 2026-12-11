@@ -10,7 +10,6 @@ import numpy as np
 import pandas as pd
 from mpi4py import MPI
 
-
 class Coordinates(object):
     """
     An object for holding and setting up coordinate fields.
@@ -90,7 +89,6 @@ class Coordinates(object):
 
         # Use the appropriate scalar function space if the space is vector
         if np.prod(space.value_shape) > 1:
-            # TODO: get scalar space, and only compute coordinates if necessary
             logger.warning(f'Space {space_name} has more than one dimension, '
                            + 'and coordinates used for netCDF output have not '
                            + 'yet been implemented for this.')
@@ -137,7 +135,6 @@ class Coordinates(object):
         # Round data to ensure sorting in dataframe is OK
         # ------------------------------------------------------------------------ #
 
-        # Work out digits to round to, based on number of points and range of coords
         num_points = np.size(coords_X)
         data_range = np.max(coords_X) - np.min(coords_X)
         if data_range > np.finfo(type(data_range)).tiny:
@@ -147,7 +144,6 @@ class Coordinates(object):
         if data_is_3d:
             data_range = np.max(coords_Y) - np.min(coords_Y)
             if data_range > np.finfo(type(data_range)).tiny:
-                # Only round if there is already some range
                 digits = int(np.floor(-np.log10(data_range / num_points)) + 3)
                 coords_Y = coords_Y.round(digits)
 
@@ -160,24 +156,18 @@ class Coordinates(object):
         if coords_Y is not None:
             data_dict['Y'] = coords_Y
 
-        # Put everything into a pandas dataframe
         data = pd.DataFrame(data_dict)
 
         # Sort array by X and Y coordinates
         if data_is_3d:
             data = data.sort_values(by=['X', 'Y', 'Z'])
-            first_X, first_Y = data['X'].values[0], data['Y'].values[0]
-            first_point = data[(np.isclose(data['X'], first_X))
-                               & (np.isclose(data['Y'], first_Y))]
-
         else:
             data = data.sort_values(by=['X', 'Z'])
-            first_X = data['X'].values[0]
-            first_point = data[np.isclose(data['X'], first_X)]
 
-        # Number of levels should correspond to the number of points with the first
-        # coordinate values
-        num_levels = len(first_point)
+        # Read num_levels directly from the mesh
+        num_levels = field.function_space().mesh().layers
+
+        # MPI safe sanity check on size of data
         local_ok = int(len(data) % num_levels == 0)
         comm = field.function_space().mesh().comm
         rank = comm.rank
@@ -201,7 +191,7 @@ class Coordinates(object):
         index_data = np.zeros((num_hori_points, num_levels), dtype=int)
 
         # -------------------------------------------------------------------- #
-        # Fill arrays, on the basis of the dataframe already being sorted
+        # Fill arrays
         # -------------------------------------------------------------------- #
 
         for lev_idx in range(num_levels):
