@@ -15,7 +15,10 @@ timestepper, and reports the L2 error of the rain and water vapour fields
 against the analytic solution. It also produces a plot, at the end of the
 run, of the final rain field against the analytic rainfall profile.
 
-Two timestepping strategies are available, selected with `--timestepper`:
+Three timestepping strategies are available, selected with `--timestepper`:
+    - 'stage_physics': Shu-Osher form of SSPRK3, with a forward Euler physics
+       update applied after every forward Euler sub-step, so that every stage
+       is in saturation balance (`physics_in_stages=True`).
     - 'runge_kutta': physics is called at every stage of an SSPRK3 scheme
        (via `PrescribedTransport`, physics embedded in the transport
        equation's spatial discretisation).
@@ -38,7 +41,8 @@ from firedrake import (
 from gusto import (
     Domain, IO, OutputParameters, CoupledTransportEquation, ActiveTracer,
     TracerVariableType, TransportEquationType, DGUpwind, SSPRK3, ForwardEuler,
-    PrescribedTransport, SplitPrescribedTransport, InstantRain
+    PrescribedTransport, SplitPrescribedTransport, InstantRain,
+    RungeKuttaFormulation
 )
 
 # ---------------------------------------------------------------------------
@@ -198,6 +202,15 @@ def build_stepper(dt, timestepper='split', physics_frequency=1, dirname=None):
             physics_schemes=[(instant_rain, ForwardEuler(domain))],
             physics_frequency=physics_frequency
         )
+    elif timestepper == 'stage_physics':
+        transport_scheme = SSPRK3(
+            domain, rk_formulation=RungeKuttaFormulation.shu_osher
+        )
+        stepper = SplitPrescribedTransport(
+            eqn, transport_scheme, io, False, spatial_methods=[transport_method],
+            physics_schemes=[(instant_rain, ForwardEuler(domain))],
+            physics_in_stages=True
+        )
     else:
         raise ValueError(f"Unknown timestepper option: {timestepper!r}")
 
@@ -264,7 +277,7 @@ def plot_rain_comparison(stepper, dirname):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dt', type=float, default=0.01)
-    parser.add_argument('--timestepper', choices=['runge_kutta', 'split'], default='split')
+    parser.add_argument('--timestepper', choices=['runge_kutta', 'split', 'stage_physics'], default='split')
     parser.add_argument('--physics_frequency', type=int, default=1)
     parser.add_argument('--dirname', type=str, default=None)
     args = parser.parse_args()

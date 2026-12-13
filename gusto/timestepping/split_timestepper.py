@@ -5,6 +5,9 @@ from firedrake.fml import Label, drop
 from pyop2.profiling import timed_stage
 from gusto.core import TimeLevelFields, StateFields
 from gusto.core.labels import time_derivative, physics_label
+from gusto.time_discretisation.explicit_runge_kutta import (
+    ExplicitRungeKutta, RungeKuttaFormulation
+)
 from gusto.time_discretisation.time_discretisation import ExplicitTimeDiscretisation
 from gusto.timestepping.timestepper import BaseTimestepper, Timestepper
 from numpy import ones
@@ -264,7 +267,8 @@ class SplitPrescribedTransport(Timestepper):
     """
 
     def __init__(self, equation, scheme, io, prescribed_transporting_velocity,
-                 spatial_methods=None, physics_schemes=None, physics_frequency=1):
+                 spatial_methods=None, physics_schemes=None, physics_frequency=1,
+                 physics_in_stages=False):
         """
         Args:
             equation (:class:`PrognosticEquation`): the prognostic equation
@@ -297,6 +301,13 @@ class SplitPrescribedTransport(Timestepper):
                 so that the physics increment corresponds to the elapsed time
                 since it was last applied. Defaults to 1, corresponding to the
                 standard behaviour of calling physics every timestep.
+            physics_in_stages (bool, optional): if True, the physics schemes
+                are applied after every forward Euler sub-step of the
+                Runge-Kutta `scheme`, rather than once after the transport
+                step, so that every stage is in balance (e.g. saturation
+                balance). Requires an explicit Runge-Kutta scheme using the
+                `shu_osher` formulation, and `physics_frequency` of 1.
+                Defaults to False.
         """
 
         # As we handle physics differently to the Timestepper, these are not
@@ -320,6 +331,16 @@ class SplitPrescribedTransport(Timestepper):
         assert physics_frequency >= 1, 'physics_frequency must be a positive integer'
         self.physics_frequency = physics_frequency
         self.physics_step_count = 0
+
+        self.physics_in_stages = physics_in_stages
+        if physics_in_stages:
+            if not (isinstance(scheme, ExplicitRungeKutta)
+                    and scheme.rk_formulation == RungeKuttaFormulation.shu_osher):
+                raise ValueError('physics_in_stages requires an explicit '
+                                 + 'Runge-Kutta scheme with the shu_osher formulation')
+            if physics_frequency != 1:
+                raise ValueError('physics_in_stages requires physics_frequency=1')
+            scheme.stage_physics_schemes = [s for _, s in self.physics_schemes]
 
         self.prescribed_transport_velocity = prescribed_transporting_velocity
         self.is_velocity_setup = not self.prescribed_transport_velocity
@@ -425,7 +446,8 @@ class SplitPrescribedTransport(Timestepper):
         super().timestep()
 
         self.physics_step_count += 1
-        if self.physics_step_count % self.physics_frequency == 0:
+        if (not self.physics_in_stages
+                and self.physics_step_count % self.physics_frequency == 0):
             with timed_stage("Physics"):
                 for _, scheme in self.physics_schemes:
                     scheme.dt = self.physics_frequency*self.equation.domain.dt
