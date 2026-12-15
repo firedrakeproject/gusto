@@ -28,7 +28,9 @@ Repository = "https://github.com/firedrakeproject/gusto.git"
 [project.optional-dependencies]
 docs = [
   "sphinx",
+  "sphinx-autobuild",
   "sphinx_rtd_theme",
+  "pylit",
 ]
 
 [tool.setuptools.packages.find]
