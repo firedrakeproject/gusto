@@ -15,6 +15,7 @@ def run(timestepper, tmax, f_end):
         "ssprk2_increment_4", "ssprk2_predictor_4", "ssprk2_linear_4",
 
         "ssprk3_increment_3", "ssprk3_predictor_3", "ssprk3_linear_3",
+        "ssprk3_shu_osher_3",
         "ssprk3_increment_4", "ssprk3_predictor_4", "ssprk3_linear_4",
         "ssprk3_increment_5", "ssprk3_predictor_5", "ssprk3_linear_5",
 
@@ -65,6 +66,8 @@ def test_time_discretisation(tmpdir, scheme, tracer_setup):
         transport_scheme = SSPRK3(domain, rk_formulation=RungeKuttaFormulation.predictor)
     elif scheme == "ssprk3_linear_3":
         transport_scheme = SSPRK3(domain, rk_formulation=RungeKuttaFormulation.linear)
+    elif scheme == "ssprk3_shu_osher_3":
+        transport_scheme = SSPRK3(domain, rk_formulation=RungeKuttaFormulation.shu_osher)
     elif scheme == "ssprk3_increment_4":
         transport_scheme = SSPRK3(domain, rk_formulation=RungeKuttaFormulation.increment, stages=4)
     elif scheme == "ssprk3_predictor_4":

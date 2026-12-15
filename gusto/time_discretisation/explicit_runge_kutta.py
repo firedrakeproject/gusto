@@ -37,11 +37,20 @@ class RungeKuttaFormulation(Enum):
         y^0 = y^n                                                             \n
         y^m = y^0 - dt*F[Sum_{i=0}^{m-1} a_{m,i} * y^i], for m = 1 to M - 1   \n
         y^{n+1} = y^0 - dt*F[Sum_{i=0}^{m-1} b_i * y^i]                       \n
+    - `shu_osher`:
+        y^0 = y^n                                                             \n
+        y^{m+1} = Sum_{j=0}^{m} alpha_{m,j} * G_{m,j}, for m = 0 to M - 1     \n
+        G_{m,j} = P[y^j + (beta_{m,j}/alpha_{m,j})*dt*F[y^j]]                 \n
+        y^{n+1} = y^M                                                         \n
+        where Sum_j alpha_{m,j} = 1 and P is an (optional) operator applied
+        after each forward Euler sub-step, e.g. a saturation adjustment. If P
+        is the identity this is the Shu-Osher form of the scheme.
     """
 
     increment = 1595712
     predictor = 8234900
     linear = 269207
+    shu_osher = 4120773
 
 
 class ExplicitRungeKutta(ExplicitTimeDiscretisation):
@@ -90,7 +99,7 @@ class ExplicitRungeKutta(ExplicitTimeDiscretisation):
                  subcycling_options=None,
                  rk_formulation=RungeKuttaFormulation.increment,
                  solver_parameters=None, limiter=None, options=None,
-                 augmentation=None):
+                 augmentation=None, shu_osher_matrices=None):
         """
         Args:
             domain (:class:`Domain`): the model's domain object, containing the
@@ -116,6 +125,9 @@ class ExplicitRungeKutta(ExplicitTimeDiscretisation):
             augmentation (:class:`Augmentation`): allows the equation solved in
                 this time discretisation to be augmented, for instances with
                 extra terms of another auxiliary variable. Defaults to None.
+            shu_osher_matrices (tuple, optional): a tuple (alpha, beta) of
+                square numpy arrays of Shu-Osher coefficients. Required (only)
+                by the `shu_osher` formulation. Defaults to None.
         """
         super().__init__(domain, field_name=field_name,
                          subcycling_options=subcycling_options,
@@ -125,6 +137,14 @@ class ExplicitRungeKutta(ExplicitTimeDiscretisation):
         self.butcher_matrix = butcher_matrix
         self.nStages = int(np.shape(self.butcher_matrix)[0])
         self.rk_formulation = rk_formulation
+        if (rk_formulation == RungeKuttaFormulation.shu_osher
+                and shu_osher_matrices is None):
+            raise ValueError('The shu_osher formulation requires Shu-Osher '
+                             + 'coefficients for this Runge-Kutta scheme')
+        self.shu_osher_matrices = shu_osher_matrices
+        # Explicit physics schemes, set by the timestepper, which are applied
+        # after each forward Euler sub-step of the shu_osher formulation
+        self.stage_physics_schemes = []
 
     def setup(self, equation, apply_bcs=True, *active_labels):
         """
@@ -142,6 +162,10 @@ class ExplicitRungeKutta(ExplicitTimeDiscretisation):
             self.source_i = [Function(self.fs) for _ in range(self.nStages+1)]
         elif self.rk_formulation == RungeKuttaFormulation.increment:
             self.k = [Function(self.fs) for _ in range(self.nStages)]
+        elif self.rk_formulation == RungeKuttaFormulation.shu_osher:
+            self.k = [Function(self.fs) for _ in range(self.nStages)]
+            self.field_i = [Function(self.fs) for _ in range(self.nStages+1)]
+            self.field_tmp = Function(self.fs)
         elif self.rk_formulation == RungeKuttaFormulation.linear:
             self.field_rhs = Function(self.fs)
         else:
@@ -151,7 +175,8 @@ class ExplicitRungeKutta(ExplicitTimeDiscretisation):
 
     @cached_property
     def solver(self):
-        if self.rk_formulation == RungeKuttaFormulation.increment:
+        if self.rk_formulation in [RungeKuttaFormulation.increment,
+                                   RungeKuttaFormulation.shu_osher]:
             return super().solver
 
         elif self.rk_formulation == RungeKuttaFormulation.predictor:
@@ -202,7 +227,8 @@ class ExplicitRungeKutta(ExplicitTimeDiscretisation):
     def res(self):
         """Set up the discretisation's residual."""
 
-        if self.rk_formulation == RungeKuttaFormulation.increment:
+        if self.rk_formulation in [RungeKuttaFormulation.increment,
+                                   RungeKuttaFormulation.shu_osher]:
             residual = self.residual.label_map(
                 lambda t: t.has_label(time_derivative),
                 map_if_true=replace_subject(self.x_out, old_idx=self.idx),
@@ -339,6 +365,50 @@ class ExplicitRungeKutta(ExplicitTimeDiscretisation):
                 self.x1.assign(x0)
                 for i in range(self.nStages):
                     self.x1.assign(self.x1 + self.dt*self.butcher_matrix[stage, i]*self.k[i])
+                if self.limiter is not None:
+                    self.limiter.apply(self.x1)
+
+        elif self.rk_formulation == RungeKuttaFormulation.shu_osher:
+            alpha, beta = self.shu_osher_matrices
+            if stage == 0:
+                self.field_i[0].assign(x0)
+
+            # Evaluate F at the current stage value, which is in balance
+            self.x1.assign(self.field_i[stage])
+            for evaluate in self.evaluate_source:
+                evaluate(self.x1, self.dt)
+            if self.limiter is not None:
+                self.limiter.apply(self.x1)
+            if stage > 0:
+                self.x_out.assign(self.k[stage-1])
+            self.solver.solve()
+            self.k[stage].assign(self.x_out)
+
+            # Combination of forward Euler sub-steps
+            self.field_i[stage+1].assign(0.0)
+            for j in range(stage+1):
+                if alpha[stage, j] == 0.0:
+                    continue
+                if beta[stage, j] == 0.0:
+                    self.field_tmp.assign(self.field_i[j])
+                else:
+                    ratio = float(beta[stage, j]/alpha[stage, j])
+                    self.field_tmp.assign(
+                        self.field_i[j] + ratio*self.dt*self.k[j]
+                    )
+                    for scheme in self.stage_physics_schemes:
+                        scheme.dt = ratio*self.dt
+                        scheme.apply(self.field_tmp, self.field_tmp)
+                self.field_i[stage+1].assign(
+                    self.field_i[stage+1] + float(alpha[stage, j])*self.field_tmp
+                )
+
+            if (stage == self.nStages - 1):
+                self.x1.assign(self.field_i[stage+1])
+                # Final physics step, to balance any unbalanced input state
+                for scheme in self.stage_physics_schemes:
+                    scheme.dt = self.dt
+                    scheme.apply(self.x1, self.x1)
                 if self.limiter is not None:
                     self.limiter.apply(self.x1)
 
@@ -657,7 +727,12 @@ class SSPRK3(ExplicitRungeKutta):
             stages (int, optional): number of stages: (3, 4, 5). Defaults to 3.
         """
 
+        shu_osher_matrices = None
         if stages == 3:
+            shu_osher_matrices = (
+                np.array([[1., 0., 0.], [3./4., 1./4., 0.], [1./3., 0., 2./3.]]),
+                np.array([[1., 0., 0.], [0., 1./4., 0.], [0., 0., 2./3.]])
+            )
             butcher_matrix = np.array([
                 [1., 0., 0.],
                 [1./4., 1./4., 0.],
@@ -689,7 +764,8 @@ class SSPRK3(ExplicitRungeKutta):
                          rk_formulation=rk_formulation,
                          solver_parameters=solver_parameters,
                          limiter=limiter, options=options,
-                         augmentation=augmentation)
+                         augmentation=augmentation,
+                         shu_osher_matrices=shu_osher_matrices)
 
 
 class SSPRK4(ExplicitRungeKutta):
