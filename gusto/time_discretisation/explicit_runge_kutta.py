@@ -407,6 +407,10 @@ class ExplicitRungeKutta(ExplicitTimeDiscretisation):
 
             if (stage == self.nStages - 1):
                 self.x1.assign(self.field_i[stage+1])
+                # Final physics step, to balance any unbalanced input state
+                for scheme in self.stage_physics_schemes:
+                    scheme.dt = self.dt
+                    scheme.apply(self.x1, self.x1)
                 if self.limiter is not None:
                     self.limiter.apply(self.x1)
 
